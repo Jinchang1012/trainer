@@ -1082,7 +1082,7 @@ if(_voiceSelEl){
    防呆（與其他模組相同）：本頁成功 pull 並合併過一次之前不 push；只有 storeOwner === 登入 email 才 pull/push；
    push 以 4 秒 debounce，頁面轉 hidden 時立即送出。 */
 var GD_WEB_CLIENT_ID = '1130644642-d627g1fmvg10bt3g8sh20nmk0guidc1v.apps.googleusercontent.com';
-var GD_SCOPES = 'openid email https://www.googleapis.com/auth/drive.appdata';
+var GD_SCOPES = 'openid email https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file';
 var GD_FILE_NAME = 'langhub_fr_state.json';
 var GD_SESSION_KEY = 'langhub_fr_gd_session'; // 只存 {fileId, acct}（fileId 快取，僅同帳號時採用）
 var HUB_SESSION_KEY = 'langhub_gd_session';   // 首頁殼層與各語言模組共用的登入 session：{accessToken, expiresAt, email}

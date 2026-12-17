@@ -854,7 +854,7 @@ function acctSwitch(email){
   storeOwner = email;
   corruptRaw = null;
   store = load();
-  if(typeof GD!=='undefined'){ GD.fileId=null; GD.pulledOnce=false; GD.cloudHadData=false; }
+  if(typeof GD!=='undefined'){ GD.fileId=null; GD.docId=null; GD.docText=null; GD.pulledOnce=false; GD.cloudHadData=false; }
   if(typeof acctResetUi==='function') acctResetUi();
   return true;
 }
@@ -909,16 +909,18 @@ function normFamFields(s){
   return s;
 }
 /* 補齊錯誤題庫欄位：errbank={items:[{id,wrong,right,why,tag,source,date,ts}], del:{id:刪除時間}}、
-   esrs={id:{box,due,seen}}（Leitner，與單字卡同盒距）、errlog=[{t,id,tag,ok,m}]（作答紀錄，供統計） */
+   esrs={id:{box,due,seen}}（Leitner，與單字卡同盒距）、errlog=[{t,id,tag,ok,m}]（作答紀錄，供統計）；
+   順帶補 daylog（今日練習清單，見 DAILY 區塊） */
 function normErrFields(s){
   if(!s.errbank || typeof s.errbank!=='object' || Array.isArray(s.errbank)) s.errbank={items:[],del:{}};
   if(!Array.isArray(s.errbank.items)) s.errbank.items=[];
   if(!s.errbank.del || typeof s.errbank.del!=='object') s.errbank.del={};
   if(!s.esrs || typeof s.esrs!=='object' || Array.isArray(s.esrs)) s.esrs={};
   if(!Array.isArray(s.errlog)) s.errlog=[];
+  s.daylog = Array.isArray(s.daylog) ? s.daylog.filter(x=>x && typeof x.t==='number' && typeof x.k==='string') : [];
   return s;
 }
-function defaults(){ return {schemaVersion:2, qstats:{}, vsrs:{}, ssrs:{}, errbank:{items:[],del:{}}, esrs:{}, errlog:[], fam:{stats:{}}, custom:{questions:[],vocab:[],reading:[],seq:1}, history:{}, meta:{lastSaved:null,lastBackup:null,answersSinceBackup:0,reminderSnoozedUntil:null,dailyCap:50,sentNew:{day:0,count:0}}}; }
+function defaults(){ return {schemaVersion:2, qstats:{}, vsrs:{}, ssrs:{}, errbank:{items:[],del:{}}, esrs:{}, errlog:[], daylog:[], fam:{stats:{}}, custom:{questions:[],vocab:[],reading:[],seq:1}, history:{}, meta:{lastSaved:null,lastBackup:null,answersSinceBackup:0,reminderSnoozedUntil:null,dailyCap:50,sentNew:{day:0,count:0}}}; }
 /* === STORENORM_END === */
 /* === MIGRATE_BEGIN ===
    資料規格 v2（2026-10-21，modules/SPEC-data.md §7）：內建題庫 id 與自訂 id 樣式改名，store 內以舊 id 為鍵的紀錄已無對應題目。
@@ -1029,7 +1031,8 @@ function save(){
   if(typeof gdSchedulePush==='function') gdSchedulePush();
 }
 /* 「今天」＝裝置當地日期的日序號（舊版用 UTC，台灣要到早上 8 點才換日，連續天數與每日配額會算錯） */
-function today(){ const n=new Date(); return Math.floor((n.getTime()-n.getTimezoneOffset()*6e4)/864e5); }
+function dayOf(ms){ return Math.floor((ms-new Date(ms).getTimezoneOffset()*6e4)/864e5); }
+function today(){ return dayOf(Date.now()); }
 
 function allQ(){ return BUILTIN_QUESTIONS.concat(store.custom.questions); }
 /* 全部單字卡＝內建單字＋片語牌組＋自訂。清單與 id 索引快取到自訂單字變動為止（回傳的陣列請勿就地修改）。 */
@@ -1056,10 +1059,15 @@ function rsetAgg(s){
 function qstat(id){ return store.qstats[id] || (store.qstats[id]={a:0,c:0,w:0,star:false,lw:false}); }
 function vsrs(id){ return store.vsrs[id] || (store.vsrs[id]={box:0,due:today(),seen:0,star:false}); }
 function catName(key){ const c=CATEGORIES.find(c=>c.key===key); return c?c.name:key; }
-function markActive(correct){
+/* 每次作答都經過這裡：記入每日活躍（history）與今日練習清單（daylog）。key＝'<種類>:<id>'（見 DAILY 區塊），isNew＝單字卡第一次評分 */
+function markActive(correct, key, isNew){
   const d=String(today());
   const h=store.history[d]||(store.history[d]={a:0,c:0});
   h.a++; if(correct) h.c++;
+  const e={t:Date.now(), k:key, ok:correct?1:0};
+  if(isNew) e.nw=1;
+  store.daylog.push(e);
+  dlPrune(store);
 }
 /* 連續天數：今天還沒練就從昨天往回數。每 7 天容許 1 個「休息日」（漏一天不歸零；連漏兩天才中斷）——
    研究顯示中斷後的自責最容易讓人放棄，可修復的連續紀錄比較能維持習慣。ice＝被當成休息日的日序號。 */
@@ -1466,7 +1474,7 @@ function sentMount(){
     getState:id=>store.ssrs[id],
     /* 引擎在 onResult 之前就先 setState，所以「新題」要在這裡（尚無紀錄）判定 */
     setState:(id,st)=>{ if(!store.ssrs[id]) sentNewMeta().count++; store.ssrs[id]=st; },
-    onResult:r=>{ markActive(r.ok); store.meta.answersSinceBackup=(store.meta.answersSinceBackup||0)+1; save(); ebSentOffer(r); },
+    onResult:r=>{ markActive(r.ok, 's:'+r.itemId); store.meta.answersSinceBackup=(store.meta.answersSinceBackup||0)+1; save(); ebSentOffer(r); },
     onDone:()=>{
       const a=document.getElementById('se-after'); if(!a) return;
       a.innerHTML='<div class="today-acts"><button class="btn primary small" data-act="sentStart">再來一輪</button><button class="btn ghost small" data-act="sentHome">回首頁</button></div>';
@@ -1495,7 +1503,7 @@ function fmStats(){ normFamFields(store); return store.fam.stats; }
 /* 記一題結果：更新 stats、計入每日活躍與備份提醒計數、存檔 */
 function fmRecord(id, ok){
   const st=fmStats(); st[id]=FamilyEngine.updateStat(st[id], ok, today());
-  markActive(ok); store.meta.answersSinceBackup=(store.meta.answersSinceBackup||0)+1; save();
+  markActive(ok, 'f:'+id); store.meta.answersSinceBackup=(store.meta.answersSinceBackup||0)+1; save();
 }
 let _fmBlankPool=null, _fmSynPool=null;
 function fmBlankPool(){
@@ -1819,7 +1827,7 @@ function ebGrade(it, ok, mode){
   else { s.box=0; s.due=today(); }            // 答錯：回第 0 盒，今天就再出現
   store.errlog.push({t:Date.now(), id:it.id, tag:it.tag||'未分類', ok:!!ok, m:mode});
   if(store.errlog.length>400) store.errlog = store.errlog.slice(-400);
-  markActive(ok);
+  markActive(ok, 'e:'+it.id);
   store.meta.answersSinceBackup=(store.meta.answersSinceBackup||0)+1;
   save();
 }
@@ -2165,7 +2173,7 @@ function sessInsert(step, gap){
 function sessGrade(st, ok){
   const S=ui.sess, s=vsrs(st.id), t=today();
   S.n++; if(ok) S.c++;
-  markActive(ok);
+  markActive(ok, 'v:'+st.id, !s.seen);
   store.meta.answersSinceBackup=(store.meta.answersSinceBackup||0)+1;
   if(!ok && S.wrong.indexOf(st.id)<0) S.wrong.push(st.id);
   if(st.role==='new'){
@@ -2309,7 +2317,7 @@ function rSess(){
 function rSessDone(){
   const S=ui.sess, p=sessPlan(), left=p.rev.length+p.newLeft, sk=streakInfo();
   const quiz=S.kind==='quiz', accv=pct(S.c,S.n);
-  const wrong=S.wrong.map(id=>vById(id)).filter(Boolean);
+  const wrong=S.wrong.map(id=>vById(id)).filter(Boolean), dr=dailyReport();
   const title = S.n===0 ? '這輪先到這裡' : quiz ? '小考完成' : (left>0 ? '這一輪完成' : '今日學習完成');
   const sub = quiz
     ? (S.n ? '答對 '+S.c+' / '+S.n+(wrong.length?'；答錯的字已排進明天的複習。':'，全對！') : '')
@@ -2328,6 +2336,7 @@ function rSessDone(){
     <div class="today-acts" style="margin-top:4px">
       ${!quiz && left>0 ? '<button class="btn primary" data-act="sessStart" data-k="daily">再來一輪</button>' : ''}
       <button class="btn ${!quiz && left>0 ? 'ghost' : 'primary'}" data-act="sessClose">${!quiz && left>0 ? '今天先到這' : '完成'}</button>
+      ${dr ? '<button class="btn ghost" data-act="dailyCopy">'+(dr.isToday?'複製今日練習':'複製昨天的練習')+'</button>' : ''}
     </div>`;
 }
 
@@ -2371,6 +2380,7 @@ function rHome(){
   const sk=streakInfo();
   const wrongN=qs.filter(q=>{const s=store.qstats[q.id]; return s && s.lw;}).length;
   const sentDue=sentDueN();
+  const dr=dailyReport();
   const estMin=Math.max(1, Math.round((Math.min(revN,SESS_REV)*10 + Math.min(newN,SESS_NEW)*55)/60));
 
   /* 各考點正確率 */
@@ -2451,6 +2461,7 @@ function rHome(){
   <section class="sec">
     <h3 class="sec-h">其他練習</h3>
     <div class="rowlist">
+      ${dr ? rowBtn('dailyCopy','',dr.isToday?'複製今日練習':'複製昨天的練習',[dr.words?'單字 '+dr.words+' 個':'', dr.others?'其他練習 '+dr.others+' 題':''].filter(Boolean).join('、')+'，貼到 Claude 對話裡複習') : ''}
       ${learned>=4 && leftN>0 ? rowBtn('sessStart','data-k="quiz"','小考 '+Math.min(QUIZ_N,learned)+' 題',quizSub) : ''}
       ${rowBtn('goQuizSmart','','文法 10 題','Part 5，優先出錯過與沒做過的'+(weak?'；目前最弱的是'+esc(weak.c.name)+'（'+weak.p+'%）':''))}
       ${sentReady() ? rowBtn('goSent','','組句 10 題','把單字用成句子'+(sentDue?'，到期 '+sentDue+' 題':'')) : ''}
@@ -2668,6 +2679,13 @@ function mergeStore(local, incoming){
     local.errlog.sort((a,b)=>a.t-b.t);
     if(local.errlog.length>400) local.errlog = local.errlog.slice(-400);
   }
+  /* 今日練習清單：依 (t,k) 聯集，同時間再依 k 排序，兩個方向合併結果相同 */
+  const dlSeen = new Set(local.daylog.map(x=>x.t+'|'+x.k));
+  (Array.isArray(incoming.daylog)?incoming.daylog:[]).forEach(x=>{
+    if(x && typeof x.t==='number' && typeof x.k==='string' && !dlSeen.has(x.t+'|'+x.k)){ local.daylog.push(x); dlSeen.add(x.t+'|'+x.k); }
+  });
+  local.daylog.sort((a,b)=>a.t-b.t || (a.k<b.k?-1:a.k>b.k?1:0));
+  dlPrune(local);
   /* 詞族練習統計：逐題取「練習次數（ok+ng）較多」的一方，last 取較晚；重複合併不會膨脹 */
   normFamFields(local);
   const incFS = (incoming.fam && incoming.fam.stats && typeof incoming.fam.stats==='object') ? incoming.fam.stats : {};
@@ -2686,6 +2704,99 @@ function mergeStore(local, incoming){
   return '合併完成：單字狀態 '+vN+' 筆、題目統計 '+qN+' 筆、歷史 '+hN+' 天'+(cN?('、新增自訂內容 '+cN+' 筆'):'')+'。';
 }
 /* === MERGESTORE_END === */
+/* === DAILY_BEGIN ===
+   今日練習清單：複製成純文字，貼到 Claude 對話裡複習。store.daylog=[{t,k:'<種類>:<id>',ok:0|1,nw:1?}] 只留今天和昨天；
+   種類 v 單字卡、q Part 5、r 閱讀小題、s 組句、f 詞族（詞形或同義 frame）、e 錯句本。 */
+function dlPrune(s){ const d0=today()-1; s.daylog=s.daylog.filter(x=>dayOf(x.t)>=d0); }
+const DL_BOX = ['生疏','生疏','學習中','熟練','熟練','很熟','很熟','很熟'];   // 依 vsrs.box（V_IV 級數）；首頁也以 box>=3 算熟練
+/* 單字以外的種類：label(id) 回傳清單上的一行，題目已不存在時回傳 null（整題略過） */
+const DL_KINDS = {
+  q: {title:'文法 Part 5',
+      group: id=>{ const q=qById(id); return q ? catName(q.category) : ''; },
+      label: id=>{ const q=qById(id); return q ? '['+catName(q.category)+'] '+q.question+' → '+q.options[q.answer] : null; }},
+  s: {title:'組句',
+      label: id=>{
+        const it=sentItems(), x=(it.sentences||[]).find(y=>y.id===id);
+        if(x) return x.zh+' → '+(x.answers||[])[0];
+        const y=(it.questions||[]).find(z=>z.id===id);
+        return y ? y.zh+' → '+y.q : null;
+      }},
+  f: {title:'詞族',
+      label: id=>{
+        const sl=id.indexOf('/');
+        if(sl>=0){
+          const fam=fmFamilies().find(f=>f.id===id.slice(0,sl)), w=id.slice(sl+1);
+          const f=fam && (fam.forms||[]).find(x=>x.word===w);
+          return f ? f.word+' ('+f.pos+') '+f.meaning : null;
+        }
+        const h=id.lastIndexOf('#'), syn=fmSynsets().find(y=>y.id===id.slice(0,h));
+        const fr=syn && (syn.frames||[])[+id.slice(h+1)];
+        return fr ? fr.tpl+' → '+fr.best : null;
+      }},
+  r: {title:'閱讀 Part 6・7',
+      label: id=>{
+        const h=id.lastIndexOf('#'), set=rsetById(id.slice(0,h)), i=+id.slice(h+1);
+        return set && set.questions[i] ? '《'+set.title+'》第 '+(i+1)+' 小題' : null;
+      }},
+  e: {title:'錯句本',
+      label: id=>{ const it=ebItems().find(x=>x.id===id); return it ? it.wrong+' → '+it.right+'（'+(it.tag||'未分類')+'）' : null; }},
+};
+/* 回傳 log 裡最近一天的清單 {day,isToday,words,others,text}；沒有可列的就回傳 null。
+   同一天同一題只列一次，當天任一次答錯就算答錯。 */
+function dailyReport(){
+  const d0=today()-1, ev=store.daylog.filter(x=>dayOf(x.t)>=d0);
+  if(!ev.length) return null;
+  const day=Math.max.apply(null, ev.map(x=>dayOf(x.t)));
+  const byK=new Map();
+  ev.forEach(x=>{
+    if(dayOf(x.t)!==day) return;
+    let it=byK.get(x.k);
+    if(!it){ const i=x.k.indexOf(':'); byK.set(x.k, it={kind:x.k.slice(0,i), id:x.k.slice(i+1), n:0, c:0, wrong:false, nw:false}); }
+    it.n++; if(x.ok) it.c++; else it.wrong=true;
+    if(x.nw) it.nw=true;
+  });
+  const items=[];
+  byK.forEach(it=>{
+    if(it.kind==='v'){ it.w=vById(it.id); if(it.w) items.push(it); return; }
+    const K=DL_KINDS[it.kind]; it.label=K ? K.label(it.id) : null;
+    if(it.label!==null) items.push(it);
+  });
+  if(!items.length) return null;
+  const words=items.filter(it=>it.kind==='v');
+  const wordLine=(it, ex)=>{
+    const w=it.w, st=store.vsrs[w.id];
+    let note=(!st || !st.seen) ? '還沒排入複習' : DL_BOX[Math.min(DL_BOX.length-1, st.box||0)];
+    if(st && st.lapses) note+='，忘過 '+st.lapses+' 次';
+    if(it.wrong && it.nw) note+='，今天新學';
+    return '- '+w.word+(w.pos?' ('+w.pos+')':'')+' '+w.meaning+'｜'+note+(ex && w.example ? '\n  例：'+w.example.replace(/\*\*/g,'') : '');
+  };
+  const out=[];
+  [['答錯或忘記', words.filter(it=>it.wrong), true],
+   ['今天新學', words.filter(it=>!it.wrong && it.nw), true],
+   ['複習答對', words.filter(it=>!it.wrong && !it.nw), false]].forEach(([title, list, ex])=>{
+    if(list.length) out.push('■ '+title+'（'+list.length+'）', ...list.map(it=>wordLine(it, ex)));
+  });
+  const tally=list=>{ const w=list.filter(it=>it.wrong).length; return list.length+' 題'+(w ? '錯 '+w+' 題' : '全對'); };
+  Object.keys(DL_KINDS).forEach(kind=>{
+    const K=DL_KINDS[kind], list=items.filter(it=>it.kind===kind);
+    if(!list.length) return;
+    const w=list.filter(it=>it.wrong);
+    out.push('■ '+K.title+'：'+list.length+' 題，'+(w.length ? '錯 '+w.length+' 題' : '全對'));
+    if(K.group){
+      const g=new Map();
+      list.forEach(it=>{ const n=K.group(it.id); if(!g.has(n)) g.set(n, []); g.get(n).push(it); });
+      out.push('  '+Array.from(g, ([n, l])=>n+' '+tally(l)).join('、'));
+    }
+    w.forEach(it=>out.push('- '+it.label));
+  });
+  const a=items.reduce((n,it)=>n+it.n, 0), c=items.reduce((n,it)=>n+it.c, 0);
+  const dt=new Date(day*864e5), p2=n=>String(n).padStart(2,'0');
+  const head='【英文練習 '+dt.getUTCFullYear()+'-'+p2(dt.getUTCMonth()+1)+'-'+p2(dt.getUTCDate())+'（'+'日一二三四五六'.charAt(dt.getUTCDay())+'）】';
+  const text=[head, '作答 '+a+' 次，答對 '+c+' 次。',
+    '請用英文跟我對話，讓我有機會用到下面的內容。先考「答錯或忘記」的，我用錯時請糾正並用中文簡短說明。', ''].concat(out).join('\n');
+  return {day, isToday: day===today(), words: words.length, others: items.length-words.length, text};
+}
+/* === DAILY_END === */
 function makeBackupPayload(){
   return {app:'langhub_en', ver:1, exportedAt:new Date().toISOString(), store:store};
 }
@@ -3590,7 +3701,7 @@ function copyText(t,btn){
   const done=()=>{ if(btn){ const o=btn.textContent; btn.textContent='已複製 ✓'; setTimeout(()=>{btn.textContent=o;},1600);} };
   if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(done,()=>fallback());
   else fallback();
-  function fallback(){ const ta=document.createElement('textarea'); ta.value=t; document.body.appendChild(ta); ta.select(); try{document.execCommand('copy');done();}catch(e){} ta.remove(); }
+  function fallback(){ const ta=document.createElement('textarea'); ta.value=t; document.body.appendChild(ta); ta.select(); try{ if(document.execCommand('copy')) done(); }catch(e){} ta.remove(); }
 }
 
 const ACTIONS = {
@@ -3784,9 +3895,9 @@ const ACTIONS = {
     const i=document.getElementById('spellIn');
     if(i){ if(ok) i.blur(); else { i.focus(); i.select(); } }
   },
-  vgPick(d){ const G=ui.vocab.guess; if(G.pick!==null) return; G.pick=+d.i; const w=allV().find(x=>x.id===G.id); const ok=!!w&&G.opts[G.pick]===w.meaning; G.n++; if(ok) G.c++; markActive(ok); store.meta.answersSinceBackup++; save(); render(); },
+  vgPick(d){ const G=ui.vocab.guess; if(G.pick!==null) return; G.pick=+d.i; const w=allV().find(x=>x.id===G.id); const ok=!!w&&G.opts[G.pick]===w.meaning; G.n++; if(ok) G.c++; markActive(ok, 'v:'+G.id); store.meta.answersSinceBackup++; save(); render(); },
   vgNext(){ newGuess(); render(); },
-  vfPick(d){ const F=ui.vocab.fam; if(F.pick!==null) return; F.pick=+d.i; const ok=F.opts[F.pick]===F.id; F.n++; if(ok) F.c++; markActive(ok); store.meta.answersSinceBackup++; save(); render(); },
+  vfPick(d){ const F=ui.vocab.fam; if(F.pick!==null) return; F.pick=+d.i; const ok=F.opts[F.pick]===F.id; F.n++; if(ok) F.c++; markActive(ok, 'v:'+F.id); store.meta.answersSinceBackup++; save(); render(); },
   vfNext(){ newFam(); render(); },
   /* 發音 */
   speakWord(d){ speak(d.text); },
@@ -3798,7 +3909,7 @@ const ACTIONS = {
     const V=ui.vocab, id=V.queue[V.idx], s=vsrs(id), t=today();
     let g=+d.g;
     if(!V.graded) V.graded=new Set();
-    const again=V.graded.has(id);                                  // 這一批裡評過分了（按「不熟」後排回隊尾的那張）
+    const again=V.graded.has(id), isNew=!s.seen;                   // again：這一批裡評過分了（按「不熟」後排回隊尾的那張）；isNew 要在 seen 累加前判定
     if(g===2 && V.spell && V.spell.id===id && V.spell.wrong) g=1;   // 拼錯過：視為需再複習（最多排到明天）
     if(!again){
       /* 計數與記憶狀態只在這張卡本批第一次評分時更新；排回隊尾後再評不重複計數、不再改記憶狀態 */
@@ -3812,7 +3923,7 @@ const ACTIONS = {
     }
     if(g===0){ s.due=t; V.queue.push(id); }                        // 不熟：今天排隊尾再出現
     else if(g===1 || again){ s.due=t+1; s.box=boxOfIv(1); }        // 有點忘、或剛才答過不熟：明天再看
-    markActive(g===2); store.meta.answersSinceBackup++; save();
+    markActive(g===2, 'v:'+id, isNew); store.meta.answersSinceBackup++; save();
     V.idx++; V.done++; V.flip=false; render();
   },
   /* Part 5 */
@@ -3836,7 +3947,7 @@ const ACTIONS = {
     Q.picked=i; Q.session.push({id:q.id,ok});
     s.a++; ok?s.c++:s.w++;
     s.lw = ok ? false : true;              // 答對移出錯題本；答錯進錯題本
-    markActive(ok); store.meta.answersSinceBackup++; save(); render();
+    markActive(ok, 'q:'+q.id); store.meta.answersSinceBackup++; save(); render();
   },
   qNext(){
     const Q=ui.quiz;
@@ -3874,7 +3985,7 @@ const ACTIONS = {
     R.answers[R.idx]=i;
     const st=qstat(subId(s.id,R.idx));
     st.a++; ok?st.c++:st.w++; st.lw=!ok;
-    markActive(ok); store.meta.answersSinceBackup++; save(); render();
+    markActive(ok, 'r:'+subId(s.id,R.idx)); store.meta.answersSinceBackup++; save(); render();
   },
   rdNext(){
     const R=ui.read, s=rsetById(R.setId); R.idx++;
@@ -3902,6 +4013,8 @@ const ACTIONS = {
     render();
   },
   copyTpl(d,el){ copyText(CLAUDE_PROMPT_TPL,el); },
+  /* 首頁 rowbtn 內有兩個 span，只換標題那個的文字 */
+  dailyCopy(d,el){ const r=dailyReport(); if(r) copyText(r.text, el.querySelector('.t')||el); },
   delCustom(d){
     let label;
     if(d.kind==='q'){
@@ -4207,7 +4320,7 @@ if(typeof window!=='undefined' && window.matchMedia){
    若宣告放在 render() 之後會落入 TDZ 造成 ReferenceError。gdInit() 的實際呼叫仍留在
    render() 與 Service Worker 註冊之後執行，確保不阻塞首次畫面渲染。 */
 const GD_WEB_CLIENT_ID = '1130644642-d627g1fmvg10bt3g8sh20nmk0guidc1v.apps.googleusercontent.com'; // GCP「Web 應用程式」類型 OAuth Client ID，需人工填入
-const GD_SCOPES = 'openid email https://www.googleapis.com/auth/drive.appdata';
+const GD_SCOPES = 'openid email https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file';
 const GD_FILE_NAME = 'langhub_en_state.json';
 const GD_SESSION_KEY = 'langhub_en_gd_session'; // localStorage key，現只存 {fileId}（舊版含 accessToken/email，載入時一次性遷移到 HUB）
 const HUB_SESSION_KEY = 'langhub_gd_session'; // 首頁殼層與各語言模組共用的登入 session：{accessToken, expiresAt, email}
@@ -4224,6 +4337,9 @@ var GD = {  // var（非 let）：讓 _tests/gd-sync.test.js 用 vm contextify �
   needsInteraction: false,// GIS 靜默取 token 被瀏覽器擋下彈窗（popup_closed/popup_failed_to_open），需使用者手動點擊重試
   pulledOnce: false,      // 本頁面是否已成功完成一次 pull；push 閘門依此判斷
   cloudHadData: false,    // 本頁面 pull 是否曾看到雲端非空資料；gdPush 最後防線依此判斷
+  docId: null,            // 今日練習 Google 文件的 id（見 GDDOC_BEGIN）
+  docText: null,          // 本頁最後寫進該文件的 dailyReport().text
+  docBlocked: false,      // 寫文件得到 403（token 沒有 drive.file）→ 換到新 token 前不再嘗試
 };
 
 function gdNoteNetError(){ if(navigator.onLine!==false) GD.envBlocked = true; }
@@ -4266,7 +4382,7 @@ function gdSaveSessionMeta(){
 function gdClearSessionMeta(){
   try{ localStorage.removeItem(HUB_SESSION_KEY); }catch(e){}
   try{ localStorage.removeItem(GD_SESSION_KEY); }catch(e){}
-  GD.session = null; GD.email = null; GD.fileId = null;
+  GD.session = null; GD.email = null; GD.fileId = null; GD.docId = null; GD.docText = null;
 }
 
 /* ── Token provider：Android bridge 路 ──
@@ -4420,6 +4536,7 @@ async function gdGetToken(opts){
   opts = opts || {};
   const result = gdHasAndroidBridge() ? await gdGetTokenAndroid(opts) : await gdGetTokenBrowser(opts);
   if(result && result.ok){
+    gdDocNoteToken(result.accessToken);
     GD.needsInteraction = false;
     if(!gdHasAndroidBridge()){
       GD.session = {accessToken: result.accessToken, expiresAt: result.expiresAt};
@@ -4545,6 +4662,73 @@ async function gdUpdate(fileId, bodyObj, useKeepalive){
   if(!res.ok) throw new Error('update failed '+res.status);
   return true;
 }
+
+/* === GDDOC_BEGIN ===
+   今日練習 Google 文件：在使用者 Drive 根目錄維護一份固定名稱的 Google 文件，內容是 dailyReport() 的清單，
+   讓 Claude 的 Google Drive 連接器直接讀（appDataFolder 的同步檔別的 app 看不到，而且只有 id）。
+   drive.file 權限只看得到本 app 建立的檔案，所以用檔名找回來的就是自己建的那份。
+   每次成功的前景 push 之後寫一次（gdPush 末尾），寫入依序排隊，清單沒變就不寫。
+   寫入失敗不改同步狀態與 push 結果（gdApiFetch 自己對 401／網路錯誤的處理照舊）；403（token 沒有 drive.file，例如舊 token 或 Android 原生登入）
+   本頁停手，直到 gdGetToken 拿到不同的 token（gdDocNoteToken）。 */
+const GD_DOC_NAME = '英文每日練習（語言學習 app 自動更新）';
+const GD_DOC_MIME = 'application/vnd.google-apps.document';
+let _gdDocToken = null, _gdDocWarned = false, _gdDocQueue = Promise.resolve();
+function gdDocNoteToken(token){
+  if(token===_gdDocToken) return;
+  _gdDocToken = token;
+  GD.docBlocked = false;
+}
+function gdDocFail(res){ const err = new Error('gddoc '+res.status); err.code = res.status; throw err; }
+async function gdDocFind(){
+  const q = "name='"+GD_DOC_NAME+"' and mimeType='"+GD_DOC_MIME+"' and trashed=false";
+  const res = await gdApiFetch('https://www.googleapis.com/drive/v3/files?spaces=drive&orderBy=createdTime&fields=files(id)&q='+encodeURIComponent(q));
+  if(!res.ok) gdDocFail(res);
+  const files = ((await res.json()) || {}).files || [];
+  return files.length ? files[0].id : null;
+}
+async function gdDocCreate(text){
+  const b = 'gd_doc_'+Math.random().toString(16).slice(2)+Date.now().toString(16);
+  const body = '--'+b+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'
+    +JSON.stringify({name:GD_DOC_NAME, mimeType:GD_DOC_MIME})+'\r\n'
+    +'--'+b+'\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n'
+    +text+'\r\n--'+b+'--';
+  const res = await gdApiFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {
+    method:'POST', headers:{'Content-Type':'multipart/related; boundary='+b}, body,
+  });
+  if(!res.ok) gdDocFail(res);
+  return (await res.json()).id;
+}
+/* 上傳並轉檔到既有 Google 文件會整份取代內容。回傳 false 表示文件已不存在（404）。 */
+async function gdDocUpdate(id, text){
+  const res = await gdApiFetch('https://www.googleapis.com/upload/drive/v3/files/'+encodeURIComponent(id)+'?uploadType=media', {
+    method:'PATCH', headers:{'Content-Type':'text/plain; charset=UTF-8'}, body:text,
+  });
+  if(res.status===404) return false;
+  if(!res.ok) gdDocFail(res);
+  return true;
+}
+async function gdDocWrite(owner){
+  if(GD.docBlocked || storeOwner!==owner) return;
+  const r = dailyReport();
+  if(!r || r.text===GD.docText) return;
+  const d = new Date(), p = n=>String(n).padStart(2,'0');
+  const text = '更新時間：'+d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+'（裝置時間）\n\n'+r.text;
+  let id = GD.docId || await gdDocFind();
+  if(storeOwner!==owner) return;
+  if(!(id && await gdDocUpdate(id, text))) id = await gdDocCreate(text);
+  if(storeOwner!==owner) return;
+  GD.docId = id;
+  GD.docText = r.text;
+}
+function gdDocSync(owner){
+  _gdDocQueue = _gdDocQueue.then(()=>gdDocWrite(owner)).catch(e=>{
+    if(!e || e.code!==403) return;
+    GD.docBlocked = true;
+    if(!_gdDocWarned){ _gdDocWarned = true; console.warn('[gd] 今日練習文件：Google 權限不含 drive.file，本頁暫停更新，重新登入後恢復'); }
+  });
+  return _gdDocQueue;
+}
+/* === GDDOC_END === */
 
 function gdFmtHM(ts){
   const d = new Date(ts);
@@ -4709,6 +4893,7 @@ async function gdPush(useKeepalive, skipEnsure){
       await gdCreate(body, sendKeepalive);
     }
     gdSetStatus('ok');
+    if(!useKeepalive) gdDocSync(owner);
   }catch(e){
     if(navigator.onLine===false){ gdSetStatus('offline'); }
     else{ GD.banner={text:'雲端同步失敗，稍後會自動重試'}; gdSetStatus('fail'); }
@@ -4806,7 +4991,7 @@ async function gdInit(){
 /* 其他分頁（首頁殼層）登入／登出／換帳號：重新讀 session，切到對應帳號的本機紀錄 */
 function gdOnSessionChanged(){
   const before = normEmail(GD.email);
-  GD.session = null; GD.email = null; GD.fileId = null;
+  GD.session = null; GD.email = null; GD.fileId = null; GD.docId = null; GD.docText = null;
   gdLoadSessionMeta();
   if(normEmail(GD.email)===before && storeOwner===before) return;
   GD.banner = null; GD.lastSyncAt = null; GD.lastSyncStatus = null; GD.needsInteraction = false;
