@@ -939,7 +939,7 @@ document.getElementById('impfile').addEventListener('change',function(e){
    token 過期時沿用英文的取法（Android bridge 或瀏覽器 GIS 靜默重取），被擋彈窗時 chip 顯示「需重新連線」，
    點擊後以使用者手勢重試。同步檔 langhub_es_state.json 與英文的 langhub_en_state.json 各自獨立。 */
 var GD_WEB_CLIENT_ID = '1130644642-d627g1fmvg10bt3g8sh20nmk0guidc1v.apps.googleusercontent.com';
-var GD_SCOPES = 'openid email https://www.googleapis.com/auth/drive.appdata';
+var GD_SCOPES = 'openid email https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file';
 var GD_FILE_NAME = 'langhub_es_state.json';
 var GD_SESSION_KEY = 'langhub_es_gd_session'; // 只存 {fileId, acct}（fileId 快取，僅同帳號時採用）
 var HUB_SESSION_KEY = 'langhub_gd_session';   // 首頁殼層與各語言模組共用的登入 session：{accessToken, expiresAt, email}

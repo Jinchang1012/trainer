@@ -854,7 +854,7 @@ function acctSwitch(email){
   storeOwner = email;
   corruptRaw = null;
   store = load();
-  if(typeof GD!=='undefined'){ GD.fileId=null; GD.pulledOnce=false; GD.cloudHadData=false; }
+  if(typeof GD!=='undefined'){ GD.fileId=null; GD.docId=null; GD.docText=null; GD.pulledOnce=false; GD.cloudHadData=false; }
   if(typeof acctResetUi==='function') acctResetUi();
   return true;
 }
@@ -4320,7 +4320,7 @@ if(typeof window!=='undefined' && window.matchMedia){
    若宣告放在 render() 之後會落入 TDZ 造成 ReferenceError。gdInit() 的實際呼叫仍留在
    render() 與 Service Worker 註冊之後執行，確保不阻塞首次畫面渲染。 */
 const GD_WEB_CLIENT_ID = '1130644642-d627g1fmvg10bt3g8sh20nmk0guidc1v.apps.googleusercontent.com'; // GCP「Web 應用程式」類型 OAuth Client ID，需人工填入
-const GD_SCOPES = 'openid email https://www.googleapis.com/auth/drive.appdata';
+const GD_SCOPES = 'openid email https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file';
 const GD_FILE_NAME = 'langhub_en_state.json';
 const GD_SESSION_KEY = 'langhub_en_gd_session'; // localStorage key，現只存 {fileId}（舊版含 accessToken/email，載入時一次性遷移到 HUB）
 const HUB_SESSION_KEY = 'langhub_gd_session'; // 首頁殼層與各語言模組共用的登入 session：{accessToken, expiresAt, email}
@@ -4337,6 +4337,9 @@ var GD = {  // var（非 let）：讓 _tests/gd-sync.test.js 用 vm contextify �
   needsInteraction: false,// GIS 靜默取 token 被瀏覽器擋下彈窗（popup_closed/popup_failed_to_open），需使用者手動點擊重試
   pulledOnce: false,      // 本頁面是否已成功完成一次 pull；push 閘門依此判斷
   cloudHadData: false,    // 本頁面 pull 是否曾看到雲端非空資料；gdPush 最後防線依此判斷
+  docId: null,            // 今日練習 Google 文件的 id（見 GDDOC_BEGIN）
+  docText: null,          // 本頁最後寫進該文件的 dailyReport().text
+  docBlocked: false,      // 寫文件得到 403（token 沒有 drive.file）→ 換到新 token 前不再嘗試
 };
 
 function gdNoteNetError(){ if(navigator.onLine!==false) GD.envBlocked = true; }
@@ -4379,7 +4382,7 @@ function gdSaveSessionMeta(){
 function gdClearSessionMeta(){
   try{ localStorage.removeItem(HUB_SESSION_KEY); }catch(e){}
   try{ localStorage.removeItem(GD_SESSION_KEY); }catch(e){}
-  GD.session = null; GD.email = null; GD.fileId = null;
+  GD.session = null; GD.email = null; GD.fileId = null; GD.docId = null; GD.docText = null;
 }
 
 /* ── Token provider：Android bridge 路 ──
@@ -4533,6 +4536,7 @@ async function gdGetToken(opts){
   opts = opts || {};
   const result = gdHasAndroidBridge() ? await gdGetTokenAndroid(opts) : await gdGetTokenBrowser(opts);
   if(result && result.ok){
+    gdDocNoteToken(result.accessToken);
     GD.needsInteraction = false;
     if(!gdHasAndroidBridge()){
       GD.session = {accessToken: result.accessToken, expiresAt: result.expiresAt};
@@ -4658,6 +4662,73 @@ async function gdUpdate(fileId, bodyObj, useKeepalive){
   if(!res.ok) throw new Error('update failed '+res.status);
   return true;
 }
+
+/* === GDDOC_BEGIN ===
+   今日練習 Google 文件：在使用者 Drive 根目錄維護一份固定名稱的 Google 文件，內容是 dailyReport() 的清單，
+   讓 Claude 的 Google Drive 連接器直接讀（appDataFolder 的同步檔別的 app 看不到，而且只有 id）。
+   drive.file 權限只看得到本 app 建立的檔案，所以用檔名找回來的就是自己建的那份。
+   每次成功的前景 push 之後寫一次（gdPush 末尾），寫入依序排隊，清單沒變就不寫。
+   寫入失敗不改同步狀態與 push 結果（gdApiFetch 自己對 401／網路錯誤的處理照舊）；403（token 沒有 drive.file，例如舊 token 或 Android 原生登入）
+   本頁停手，直到 gdGetToken 拿到不同的 token（gdDocNoteToken）。 */
+const GD_DOC_NAME = '英文每日練習（語言學習 app 自動更新）';
+const GD_DOC_MIME = 'application/vnd.google-apps.document';
+let _gdDocToken = null, _gdDocWarned = false, _gdDocQueue = Promise.resolve();
+function gdDocNoteToken(token){
+  if(token===_gdDocToken) return;
+  _gdDocToken = token;
+  GD.docBlocked = false;
+}
+function gdDocFail(res){ const err = new Error('gddoc '+res.status); err.code = res.status; throw err; }
+async function gdDocFind(){
+  const q = "name='"+GD_DOC_NAME+"' and mimeType='"+GD_DOC_MIME+"' and trashed=false";
+  const res = await gdApiFetch('https://www.googleapis.com/drive/v3/files?spaces=drive&orderBy=createdTime&fields=files(id)&q='+encodeURIComponent(q));
+  if(!res.ok) gdDocFail(res);
+  const files = ((await res.json()) || {}).files || [];
+  return files.length ? files[0].id : null;
+}
+async function gdDocCreate(text){
+  const b = 'gd_doc_'+Math.random().toString(16).slice(2)+Date.now().toString(16);
+  const body = '--'+b+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'
+    +JSON.stringify({name:GD_DOC_NAME, mimeType:GD_DOC_MIME})+'\r\n'
+    +'--'+b+'\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n'
+    +text+'\r\n--'+b+'--';
+  const res = await gdApiFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {
+    method:'POST', headers:{'Content-Type':'multipart/related; boundary='+b}, body,
+  });
+  if(!res.ok) gdDocFail(res);
+  return (await res.json()).id;
+}
+/* 上傳並轉檔到既有 Google 文件會整份取代內容。回傳 false 表示文件已不存在（404）。 */
+async function gdDocUpdate(id, text){
+  const res = await gdApiFetch('https://www.googleapis.com/upload/drive/v3/files/'+encodeURIComponent(id)+'?uploadType=media', {
+    method:'PATCH', headers:{'Content-Type':'text/plain; charset=UTF-8'}, body:text,
+  });
+  if(res.status===404) return false;
+  if(!res.ok) gdDocFail(res);
+  return true;
+}
+async function gdDocWrite(owner){
+  if(GD.docBlocked || storeOwner!==owner) return;
+  const r = dailyReport();
+  if(!r || r.text===GD.docText) return;
+  const d = new Date(), p = n=>String(n).padStart(2,'0');
+  const text = '更新時間：'+d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+'（裝置時間）\n\n'+r.text;
+  let id = GD.docId || await gdDocFind();
+  if(storeOwner!==owner) return;
+  if(!(id && await gdDocUpdate(id, text))) id = await gdDocCreate(text);
+  if(storeOwner!==owner) return;
+  GD.docId = id;
+  GD.docText = r.text;
+}
+function gdDocSync(owner){
+  _gdDocQueue = _gdDocQueue.then(()=>gdDocWrite(owner)).catch(e=>{
+    if(!e || e.code!==403) return;
+    GD.docBlocked = true;
+    if(!_gdDocWarned){ _gdDocWarned = true; console.warn('[gd] 今日練習文件：Google 權限不含 drive.file，本頁暫停更新，重新登入後恢復'); }
+  });
+  return _gdDocQueue;
+}
+/* === GDDOC_END === */
 
 function gdFmtHM(ts){
   const d = new Date(ts);
@@ -4822,6 +4893,7 @@ async function gdPush(useKeepalive, skipEnsure){
       await gdCreate(body, sendKeepalive);
     }
     gdSetStatus('ok');
+    if(!useKeepalive) gdDocSync(owner);
   }catch(e){
     if(navigator.onLine===false){ gdSetStatus('offline'); }
     else{ GD.banner={text:'雲端同步失敗，稍後會自動重試'}; gdSetStatus('fail'); }
@@ -4919,7 +4991,7 @@ async function gdInit(){
 /* 其他分頁（首頁殼層）登入／登出／換帳號：重新讀 session，切到對應帳號的本機紀錄 */
 function gdOnSessionChanged(){
   const before = normEmail(GD.email);
-  GD.session = null; GD.email = null; GD.fileId = null;
+  GD.session = null; GD.email = null; GD.fileId = null; GD.docId = null; GD.docText = null;
   gdLoadSessionMeta();
   if(normEmail(GD.email)===before && storeOwner===before) return;
   GD.banner = null; GD.lastSyncAt = null; GD.lastSyncStatus = null; GD.needsInteraction = false;
